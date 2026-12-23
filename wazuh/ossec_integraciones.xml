@@ -1,0 +1,19 @@
+<!-- Agregar dentro de <ossec_config> en /var/ossec/etc/ossec.conf del manager de Wazuh -->
+
+<!-- Envía al agente SOAR (webhook de N8N) las alertas de nivel 10 o más del laboratorio.
+     Se usa la integración "shuffle" porque envía la alerta completa en JSON a una URL. -->
+<integration>
+  <name>shuffle</name>
+  <hook_url>http://192.168.56.10:5678/webhook/wazuh-alertas</hook_url>
+  <group>soc_lab,windows_defender,virustotal</group>
+  <level>10</level>
+  <alert_format>json</alert_format>
+</integration>
+
+<!-- Consulta en VirusTotal los archivos nuevos detectados por el monitoreo de integridad (syscheck). -->
+<integration>
+  <name>virustotal</name>
+  <api_key>TU_VIRUSTOTAL_API_KEY</api_key>
+  <group>syscheck</group>
+  <alert_format>json</alert_format>
+</integration>

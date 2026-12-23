@@ -1,0 +1,32 @@
+hoja,columna,descripción
+O1_manual,caso,Identificador del incidente de la medición manual (O1-M#).
+O1_manual,escenario,"Tipo de ataque simulado: Fatiga de MFA, Impossible travel o Phishing con malware."
+O1_manual,usuario,Cuenta ficticia afectada en el evento sintético (campo data.username en Wazuh).
+O1_manual,ip_origen,"Dirección IP atacante del evento, tomada de rangos con reputación pública."
+O1_manual,abuseipdb_pct,Puntaje de confianza de abuso en AbuseIPDB (0 a 100) registrado por el analista.
+O1_manual,virustotal_motores,"Número de motores de VirusTotal que marcan la IP como maliciosa, registrado por el analista."
+O1_manual,analista,Usuario del laboratorio que atendió el caso.
+O1_manual,inicio_atencion,"Hora en que el analista empezó a atender la alerta, anotada en la descripción del ticket de GLPI (hora de Colombia, UTC-5)."
+O1_manual,bloqueo_firewall,"Hora en que la IP quedó agregada al alias soar_bloqueadas de OPNsense, según el registro del comando bloquear-ip. Vacío si no hubo bloqueo."
+O1_manual,solucion_ticket,Fecha de solución del ticket en GLPI.
+O1_manual,mttc_seg,Tiempo de contención en segundos: bloqueo_firewall menos inicio_atencion (fórmula).
+O1_manual,mttr_seg,Tiempo de resolución en segundos: solucion_ticket menos inicio_atencion (fórmula).
+O1_manual,resultado,Contenido (IP bloqueada) o Escalado sin bloqueo (IP sin reputación maliciosa registrada).
+O1_manual,estado_analisis,"Analizado, Excluido, No detectado o Pendiente. Solo los casos Analizado entran en el Resumen."
+O1_manual,observaciones,Motivo de exclusión u otras notas.
+O2_agente,ticket_glpi,Número del ticket creado por el agente en GLPI.
+O2_agente,escenario,Tipo de ataque simulado.
+O2_agente,ip_origen,Dirección IP atacante del evento.
+O2_agente,mttd_seg,"Segundos desde el evento hasta la alerta de Wazuh, calculados y guardados por el agente en el ticket (plugin Fields)."
+O2_agente,mtta_seg,Segundos desde la alerta hasta la creación y asignación del ticket.
+O2_agente,mttc_seg,Segundos desde la alerta hasta el bloqueo de la IP. Vacío si no hubo bloqueo.
+O2_agente,mttr_seg,Segundos desde la alerta hasta la solución del ticket. Vacío si el caso se escaló.
+O2_agente,resultado,Contenido (bloqueo automático) o Escalado sin bloqueo.
+O2_agente,observaciones,Notas del caso.
+Bloqueos_O1,caso_registrado,Caso que el analista escribió al ejecutar el comando bloquear-ip.
+Bloqueos_O1,ip,"Dirección enviada al firewall, tal como se digitó."
+Bloqueos_O1,fecha_hora,Fecha y hora del intento de bloqueo.
+Bloqueos_O1,usuario,Usuario del sistema que ejecutó el comando.
+Bloqueos_O1,respuesta_opnsense,Respuesta de la API de OPNsense: done (agregada) o not_an_address (dirección no válida).
+Bloqueos_O1,observaciones,Notas de interpretación del registro.
+Resumen,(todas),"Promedios por medición y escenario calculados con fórmulas sobre las hojas de datos, y reducción porcentual total."

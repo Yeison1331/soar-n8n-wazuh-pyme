@@ -1,0 +1,5 @@
+<!-- Agregar dentro de <ossec_config> en /var/ossec/etc/ossec.conf del manager -->
+<localfile>
+  <log_format>json</log_format>
+  <location>/var/ossec/logs/soar-sim.json</location>
+</localfile>

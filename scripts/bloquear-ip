@@ -1,0 +1,13 @@
+#!/bin/bash
+# Bloqueo manual de una IP en el firewall perimetral (medición O1)
+# Uso: bloquear-ip O1-M7 185.220.100.246
+# Agrega la IP al alias soar_bloqueadas de OPNsense por API y deja registro en /var/tmp/o1-bloqueos.csv
+# Requiere: OPNSENSE_KEY y OPNSENSE_SECRET (clave de API del firewall) y OPNSENSE_URL (por defecto https://192.168.56.30)
+CASO=$1; IP=$2
+[ -z "$IP" ] && { echo "Uso: bloquear-ip O1-M# IP"; exit 1; }
+URL=${OPNSENSE_URL:-https://192.168.56.30}
+: "${OPNSENSE_KEY:?Defina OPNSENSE_KEY}"; : "${OPNSENSE_SECRET:?Defina OPNSENSE_SECRET}"
+R=$(curl -sk -u "$OPNSENSE_KEY:$OPNSENSE_SECRET" -X POST -H 'Content-Type: application/json' \
+    -d "{\"address\":\"$IP\"}" "$URL/api/firewall/alias_util/add/soar_bloqueadas")
+echo "$CASO,$IP,$(date +%Y-%m-%dT%H:%M:%S%:z),$(whoami),$R" >> /var/tmp/o1-bloqueos.csv
+echo "IP $IP bloqueada en OPNsense ($CASO) a las $(date +%H:%M:%S) -> $R"

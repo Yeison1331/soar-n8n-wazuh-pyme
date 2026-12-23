@@ -1,0 +1,1267 @@
+{
+  "name": "SOAR-01 Respuesta alertas Wazuh v22",
+  "nodes": [
+    {
+      "id": "998eae1f-cde9-494f-90b9-196bf1b309a1",
+      "name": "Webhook alertas Wazuh",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "300d68c1-b85d-4bdb-8811-cf6a81d20955",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wazuh-alertas",
+        "options": {}
+      }
+    },
+    {
+      "id": "7d0c83c6-a14a-4f28-9e7e-fe8c74b20fd6",
+      "name": "Normalizar alerta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// ===== CONFIGURACIÓN DEL LAB (ajusta aquí) =====\nconst CONFIG = {\n  glpiUrl: 'http://192.168.56.10/apirest.php',\n  wazuhApi: 'https://192.168.56.10:55000',\n  // ---- Claves del lab (cambiar aquí cuando se regeneren) ----\n  abuseKey: 'TU_ABUSEIPDB_API_KEY',\n  vtKey: 'TU_VIRUSTOTAL_API_KEY',\n  wazuhBasic: 'Basic TU_USUARIO_WAZUH_API_EN_BASE64',   // base64 de usuario:contraseña de la API de Wazuh\n  glpiAppToken: 'TU_GLPI_APP_TOKEN',\n  glpiCategorias: { MFA_Fatigue: 1, Impossible_Travel: 2, Phishing: 3, Malware: 3 },  // IDs de categorías ITIL en GLPI\n  glpiUserToken: 'TU_GLPI_USER_TOKEN',\n  telegramToken: 'TU_TELEGRAM_BOT_TOKEN',\n  telegramChatId: 'TU_TELEGRAM_CHAT_ID',\n  // Enlaces de los botones de Telegram (por VPN, para abrir desde el celular)\n  // Firewall perimetral OPNsense (API REST, alias soar_bloqueadas)\n  fwApi: 'https://192.168.56.30/api',\n  fwAlias: 'soar_bloqueadas',\n  fwBasic: 'Basic TU_OPNSENSE_KEY_SECRET_EN_BASE64',\n  contencionGlobal: true,   // true = bloquear la IP en TODOS los agentes Windows, no solo en el afectado\n  urlFw: 'https://192.168.56.30',   // OPNsense (red de administración)\n  glpiTecnicoSoar: 104,\n  glpiSlaTto: 1, glpiSlaTtr: 2,     // SLA: atención (MTTA) 15 min y resolución (MTTR) 60 min\n  glpiMetricas: 1,                  // bloque 'Metricas SOC' del plugin Fields (MTTD/MTTA/MTTC/MTTR)            // usuario soar-bot: el ticket queda asignado y En curso\n  urlWazuh: 'https://TU_IP_VPN/app/threat-hunting',\n  urlGlpi: 'https://TU_IP_VPN',\n  urlN8n: 'https://TU_IP_VPN:5678',\n  umbralAbuse: 50,   // AbuseIPDB: puntaje desde el que la IP se considera maliciosa\n  umbralVT: 3        // VirusTotal: motores que marcan el hash como malicioso\n};\n\n// La alerta llega en el body del webhook.\n// Si viene de la integración 'shuffle' de Wazuh, la alerta completa está en all_fields.\nconst b = $json.body ?? $json;\nconst a = b.all_fields ?? b;\nconst d = a.data ?? {};\n\nconst ip = d.IPAddress || d.source_ip || d.srcip || d.src_ip || '';\nconst hash = d.AttachmentSHA256 || d.sha256 || a.syscheck?.sha256_after || d.virustotal?.source?.sha1 || a.syscheck?.sha1_after || '';\nconst ev = d.win?.eventdata || {};\nconst grupos = a.rule?.groups || [];\n// Malware por firma: Microsoft Defender (eventos del agente) o FIM + VirusTotal de Wazuh\nconst esMalware = grupos.some(g => /windows_defender|defender|virustotal|malware/i.test(g));\n// Quién detectó el malware: si fue Defender, él ya actúa sobre el archivo y no se debe tocar\nconst origenMalware = grupos.some(g => /defender/i.test(g)) ? 'defender' : (esMalware ? 'virustotal' : '');\nconst archivo = String(a.syscheck?.path || d.virustotal?.source?.file || ev.path || ev.Path || '').replace(/^file:_/, '').replace(/\\\\\\\\/g, '\\\\');\nconst amenaza = ev.threatName || ev['threat Name'] || ev.ThreatName ||\n  (d.virustotal?.positives ? `${d.virustotal.positives}/${d.virustotal.total} motores en VirusTotal` : '');\nconst url = d.Url || d.url || '';\nconst usuario = d.UserPrincipalName || d.username || d.user || d.dstuser || ev.detectionUser || ev['detection User'] || '';\n\nlet escenario = String(d.Scenario || d.scenario || (d.event_type === 'mfa' ? 'MFA_Fatigue' : '') || '');\n// Unificar nombres que llegan del generador (Phishing_Malware, mfa_fatigue, etc.)\nif (/phish|malware/i.test(escenario)) escenario = 'Phishing';\nelse if (/mfa/i.test(escenario)) escenario = 'MFA_Fatigue';\nelse if (/travel|viaje/i.test(escenario)) escenario = 'Impossible_Travel';\nif (!escenario && esMalware) escenario = 'Malware';\nif (!escenario) {\n  const r = String(a.rule?.id || '');\n  // Reglas de Camilo (local_soc_lab_rules.xml)\n  escenario = (r === '100100' || r === '100101') ? 'MFA_Fatigue'\n            : r === '100102' ? 'Impossible_Travel'\n            : r === '100103' ? 'Phishing'\n            : 'Otro';\n}\n\nreturn [{\n  json: {\n    config: CONFIG,\n    alerta_id: a.id || '',\n    rule_id: String(a.rule?.id || ''),\n    nivel: Number(a.rule?.level || 0),\n    descripcion: a.rule?.description || '',\n    mitre: (a.rule?.mitre?.id || []).join(', '),\n    agente: a.agent?.name || '',\n    agente_id: a.agent?.id || '',\n    agente_ip: a.agent?.ip || '',\n    usuario, ip, hash, url, escenario, archivo, amenaza, origenMalware, grupos: grupos.join(', '),\n    // t_evento: cuándo ocurrió el ataque en el equipo (dato del log); t_alerta: cuándo Wazuh lo detectó\n    t_evento: d.event_time || d.timestamp || ev.systemTime || a.timestamp || new Date().toISOString(),\n    t_alerta: a.timestamp || new Date().toISOString(),\n    t_recibida: new Date().toISOString()\n  }\n}];"
+      }
+    },
+    {
+      "id": "0a4d315e-2e52-4538-824c-89c394ec7c04",
+      "name": "AbuseIPDB",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.abuseipdb.com/api/v2/check",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "ipAddress",
+              "value": "={{ $json.ip }}"
+            },
+            {
+              "name": "maxAgeInDays",
+              "value": "90"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Key",
+              "value": "={{ $('Normalizar alerta').first().json.config.abuseKey }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7f6038c2-627c-43b7-95f3-9bce9eca1d1e",
+      "name": "VirusTotal archivo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "GET",
+        "url": "=https://www.virustotal.com/api/v3/files/{{ $('Normalizar alerta').first().json.hash || 'sin-hash' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-apikey",
+              "value": "={{ $('Normalizar alerta').first().json.config.vtKey }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "749a2498-e5a1-40e9-a02e-94c12d3f0a3a",
+      "name": "Decidir respuesta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const n = $('Normalizar alerta').first().json;\nconst ab = $('AbuseIPDB').first().json || {};\nconst vt = $('VirusTotal archivo').first().json || {};\nconst vtip = $('VirusTotal IP').first().json || {};\n\nconst abuseScore = ab?.data?.abuseConfidenceScore ?? null;\nconst pais = ab?.data?.countryCode ?? '';\nconst vtMal = n.hash ? (vt?.data?.attributes?.last_analysis_stats?.malicious ?? null) : null;\nconst vtIpMal = n.ip ? (vtip?.data?.attributes?.last_analysis_stats?.malicious ?? null) : null;\nconst vtIpTotal = vtip?.data?.attributes?.last_analysis_stats ? Object.values(vtip.data.attributes.last_analysis_stats).reduce((a,b)=>a+b,0) : null;\n\nlet severidad = n.nivel >= 12 ? 'Alta' : 'Media';\nlet contener = false;\n// Anti-repetición: el mismo malware en el mismo equipo solo se procesa una vez cada 15 minutos\nconst memoria = $getWorkflowStaticData('global');\nmemoria.vistos = memoria.vistos || {};\nconst ahora = Date.now();\nfor (const k of Object.keys(memoria.vistos)) { const v = memoria.vistos[k]; if (ahora - (v.t ?? v) > 15 * 60 * 1000) delete memoria.vistos[k]; }\n// Correlación: mismo malware en el mismo equipo, o misma IP atacante, en 15 minutos = un solo incidente\nconst clave = n.escenario === 'Malware' ? `${n.agente_id}|${n.amenaza}|${n.archivo}` : (n.ip ? `ip|${n.ip}|${n.escenario}` : '');\nconst repetida = !!clave && !!memoria.vistos[clave];\nif (clave && !repetida) memoria.vistos[clave] = { t: ahora, n: 1 };\nelse if (repetida) memoria.vistos[clave].n = (memoria.vistos[clave].n || 1) + 1;\n// Solo se remedia el archivo cuando lo detectó VirusTotal/FIM (Defender no actuó); si lo detectó Defender, él ya lo pone en cuarentena\nconst remediar = !repetida && n.escenario === 'Malware' && n.origenMalware === 'virustotal' && !!n.agente_id && n.agente_id !== '000';\nlet accion = 'Notificar al analista y abrir ticket';\n\nif (abuseScore !== null && abuseScore >= n.config.umbralAbuse) {\n  severidad = 'Alta';\n  contener = !!n.ip;\n  accion = 'Bloquear la IP en el equipo (Wazuh) y en el perímetro (OPNsense)';\n}\nif (vtIpMal !== null && vtIpMal >= n.config.umbralVT) {\n  if (severidad === 'Media') severidad = 'Alta';\n  contener = !!n.ip;\n  accion = 'IP maliciosa según VirusTotal: bloqueada en el equipo (Wazuh) y en el perímetro (OPNsense)';\n}\nif (n.escenario === 'Malware') {\n  severidad = 'Crítica';\n  accion = n.origenMalware === 'defender'\n    ? 'Malware bloqueado por Defender (cuarentena automática); el SOAR documenta y notifica'\n    : 'Malware detectado por VirusTotal: archivo movido a cuarentena SOAR en el equipo';\n}\nif (vtMal !== null && vtMal >= n.config.umbralVT) {\n  severidad = 'Crítica';\n  contener = !!n.ip;\n  accion = 'Adjunto malicioso confirmado: IP bloqueada en el equipo y en el perímetro; revisar el equipo';\n}\n\nconst recomendacion = {\n  MFA_Fatigue: 'Revocar sesiones del usuario, restablecer su MFA y confirmar con él si aprobó algún push.',\n  Impossible_Travel: 'Validar con el usuario, forzar cambio de contraseña y revisar los inicios desde la IP extranjera.',\n  Malware: 'Verificar el archivo en cuarentena, revisar cómo llegó (correo, USB, descarga) y agregar su hash a la lista de IOCs.',\n  Phishing: 'Bloquear remitente/URL, buscar el correo en otros buzones y aislar el equipo si se ejecutó el adjunto.'\n}[n.escenario] || 'Revisar manualmente.';\n\nconst urgencia = { 'Crítica': 5, 'Alta': 4, 'Media': 3 }[severidad];\nconst esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst titulo = `[SOAR][${n.escenario}] ${n.descripcion}${n.ip ? ' · origen ' + n.ip : ''} · ${n.agente}`.slice(0, 250);\n\n// ===== Plantilla de apertura del caso (estilo mesa de ayuda) =====\nconst fmt = t => { try { return new Date(t).toLocaleString('es-CO', { timeZone: 'America/Bogota', hour12: false }); } catch (e) { return String(t); } };\nconst tipoCaso = {\n  MFA_Fatigue: 'un incidente de seguridad por fatiga de MFA (aprobaciones push repetidas)',\n  Impossible_Travel: 'un incidente de seguridad por inicio de sesión con viaje imposible',\n  Phishing: 'un incidente de seguridad por phishing',\n  Malware: 'un incidente de seguridad por detección de malware'\n}[n.escenario] || 'un incidente de seguridad';\nconst reputacion = n.ip\n  ? `AbuseIPDB ${abuseScore ?? 'N/A'}/100${pais ? ', país ' + esc(pais) : ''}; VirusTotal ${vtIpMal ?? 'N/A'}/${vtIpTotal ?? 'N/A'} motores la marcan como maliciosa`\n  : 'No aplica (el evento no trae IP de origen)';\nconst resumen = [\n  `El ${fmt(n.t_alerta)} el SIEM Wazuh generó la alerta <b>${esc(n.descripcion)}</b> en el equipo <b>${esc(n.agente)}</b>`,\n  n.usuario ? ` asociada al usuario <b>${esc(n.usuario)}</b>` : '',\n  n.ip ? `, con origen en la IP <b>${esc(n.ip)}</b>` : '',\n  n.amenaza ? `, amenaza <b>${esc(n.amenaza)}</b>` : '',\n  `. El agente SOAR clasificó el caso con severidad <b>${severidad}</b> y determinó como acción: ${esc(accion)}.`\n].join('');\nconst contenido = [\n  `<p>Cordial saludo.</p>`,\n  `<p>A continuación se procede a la creación de ${tipoCaso}, detectado por el SOC Lab Iberoamericana y gestionado por el agente SOAR. A continuación se presenta la descripción técnica del caso.</p>`,\n  `<p><b>1. RESUMEN EJECUTIVO</b></p><p>${resumen}</p>`,\n  `<p><b>2. ANÁLISIS DEL INCIDENTE</b></p><ul>`,\n  `<li><b>Fecha y hora del evento:</b> ${fmt(n.t_evento)}</li>`,\n  `<li><b>Fecha y hora de detección (Wazuh):</b> ${fmt(n.t_alerta)}</li>`,\n  `<li><b>Qué ocurrió:</b> ${esc(n.descripcion)}</li>`,\n  `<li><b>Cómo (técnica MITRE ATT&amp;CK):</b> ${n.mitre ? esc(n.mitre) : 'N/A'} · regla Wazuh ${esc(n.rule_id)} (nivel ${n.nivel})</li>`,\n  `<li><b>Desde dónde (origen):</b> ${n.ip ? esc(n.ip) + (pais ? ' (' + esc(pais) + ')' : '') : 'N/A'}</li>`,\n  `<li><b>Activo afectado:</b> ${esc(n.agente)} (${esc(n.agente_ip || 'N/A')}) · agente Wazuh ${esc(n.agente_id)}</li>`,\n  `<li><b>Usuario involucrado:</b> ${esc(n.usuario || 'N/A')}</li>`,\n  `<li><b>Reputación del origen:</b> ${reputacion}</li>`,\n  `<li><b>Severidad calculada:</b> ${severidad}</li></ul>`,\n  `<p><b>3. DETALLE TÉCNICO (indicadores de compromiso)</b></p><ul>`,\n  n.ip ? `<li>IOC-IP: ${esc(n.ip)};</li>` : '',\n  n.url ? `<li>URL: ${esc(n.url)}</li>` : '',\n  n.hash ? `<li>Hash: ${esc(n.hash)} (VirusTotal: ${vtMal ?? 'N/A'} motores maliciosos)</li>` : '',\n  n.archivo ? `<li>IOC-ARCHIVO: ${esc(n.archivo)};</li>` : '',\n  n.amenaza ? `<li>Amenaza: ${esc(n.amenaza)}</li>` : '',\n  (!n.ip && !n.url && !n.hash && !n.archivo) ? '<li>Sin indicadores técnicos adicionales en la alerta</li>' : '',\n  `</ul>`,\n  `<p><b>4. EVIDENCIA Y RESPUESTA DEL AGENTE SOAR</b></p>`,\n  `<p>Acción definida: ${esc(accion)}. El detalle de lo ejecutado (contención, verificación en el firewall y tiempos) se registra paso a paso en las notas de seguimiento de este caso.</p>`,\n  `<p><b>Recomendación para el analista:</b> ${esc(recomendacion)}</p>`,\n  `<p>Atentamente,<br>Agente SOAR · SOC Lab Iberoamericana</p>`\n].join('');\n// Espacio entre párrafos para que el ticket sea legible en GLPI\nconst espaciar = s => s.replace(/<\\/p>/g, '</p><br>').replace(/<\\/ul>/g, '</ul><br>').replace(/(<br>)+$/, '');\n// Nota de seguimiento 1: análisis / enriquecimiento\nconst notaAnalisis = [\n  `<p><b>Nota de seguimiento 1 · Análisis y enriquecimiento</b></p>`,\n  `<p>De acuerdo con el análisis proporcionado por las fuentes de inteligencia, se relaciona la siguiente información adicional:</p><ul>`,\n  n.ip ? `<li>AbuseIPDB: la IP ${esc(n.ip)} tiene una puntuación de abuso de <b>${abuseScore ?? 'N/A'}/100</b>${pais ? ' y está registrada en ' + esc(pais) : ''}.</li>` : '',\n  n.ip ? `<li>VirusTotal: <b>${vtIpMal ?? 'N/A'} de ${vtIpTotal ?? 'N/A'}</b> motores de seguridad marcan la IP como maliciosa.</li>` : '',\n  n.hash ? `<li>VirusTotal (archivo): <b>${vtMal ?? 'N/A'}</b> motores marcan el hash como malicioso.</li>` : '',\n  n.amenaza ? `<li>Antivirus del equipo: ${esc(n.amenaza)} (${n.origenMalware === 'defender' ? 'detectado y puesto en cuarentena por Microsoft Defender' : 'detectado por VirusTotal'}).</li>` : '',\n  `<li>Conclusión: severidad <b>${severidad}</b>; ${contener || remediar || n.origenMalware === 'defender' ? 'se procede con la contención automática.' : 'no hay elementos para contención automática; se escala al analista.'}</li></ul>`\n].join('');\n\nconst telegram = (() => {\n  const nombres = { MFA_Fatigue: 'Fatiga de MFA', Impossible_Travel: 'Viaje imposible', Phishing: 'Phishing con malware', Malware: 'Malware detectado', Otro: 'Otro' };\n  const icono = { 'Crítica': '🔴', 'Alta': '🟠', 'Media': '🟡' }[severidad] || '⚪';\n  let hora = n.t_alerta;\n  try { hora = new Date(n.t_alerta).toLocaleString('es-CO', { timeZone: 'America/Bogota', dateStyle: 'short', timeStyle: 'short' }); } catch (e) {}\n  const det = [\n    `<b>📝 Detección</b>`,\n    `${esc(n.descripcion)}`,\n    `Regla <code>${esc(n.rule_id)}</code> · nivel ${n.nivel}`,\n    `🕒 ${esc(hora)}`\n  ];\n  const act = [`<b>🎯 Activos involucrados</b>`];\n  if (n.usuario) act.push(`👤 <code>${esc(n.usuario)}</code>`);\n  act.push(`💻 ${esc(n.agente)}${n.agente_ip ? ' · <code>' + esc(n.agente_ip) + '</code>' : ''}`);\n  if (n.ip) {\n    act.push(`🌐 <code>${esc(n.ip)}</code>${pais ? ' · ' + esc(pais) : ''}`);\n    act.push(`   🛡️ AbuseIPDB: ${abuseScore !== null ? abuseScore + '/100' : 'sin datos'}`);\n    act.push(`   🦠 VirusTotal: ${vtIpMal !== null ? vtIpMal + '/' + vtIpTotal + ' motores maliciosos' : 'sin datos'}`);\n  }\n  if (n.hash) act.push(`🧬 VirusTotal: ${vtMal ?? 'sin datos'} motores maliciosos`);\n  if (n.archivo) act.push(`📄 <code>${esc(n.archivo)}</code>`);\n  if (n.amenaza) act.push(`☣️ ${esc(n.amenaza)}`);\n  if (n.url) act.push(`🔗 <code>${esc(n.url)}</code>`);\n  const resp = [\n    `<b>⚙️ Respuesta</b>`,\n    `<b>Acción:</b> ${esc(accion)}`,\n    `<b>Recomendación:</b> ${esc(recomendacion)}`,\n    `🎫 <b>Ticket GLPI:</b> [[TICKET]]`\n  ];\n  return [\n    `🚨 <b>ALERTA SOAR</b> · SOC Lab Ibero`,\n    `${icono} <b>${severidad.toUpperCase()}</b> · ${esc(nombres[n.escenario] || n.escenario)}${n.mitre ? ' · <code>' + esc(n.mitre) + '</code>' : ''}`,\n    ``,\n    `<blockquote>${det.join('\\n')}</blockquote>`,\n    `<blockquote>${act.join('\\n')}</blockquote>`,\n    `<blockquote>${resp.join('\\n')}</blockquote>`\n  ].join('\\n');\n})();\n\nreturn [{ json: { ...n, abuseScore, pais, vtMal, vtIpMal, vtIpTotal, severidad, contener, remediar, repetida,\n  clave_busqueda: n.escenario === 'Malware' ? (n.archivo ? `IOC-ARCHIVO: ${n.archivo};` : '') : (n.ip ? `IOC-IP: ${n.ip};` : ''),\n  busqueda_desde: new Date(Date.now() - 15 * 60 * 1000).toLocaleString('sv-SE', { timeZone: 'America/Bogota' }), accion, recomendacion, urgencia, titulo, contenido: espaciar(contenido), notaAnalisis: espaciar(notaAnalisis), telegram, t_decision: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "88a23c03-5758-40cd-868d-fc30c313cfd0",
+      "name": "GLPI iniciar sesión",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Normalizar alerta').first().json.config.glpiUrl }}/initSession",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "App-Token",
+              "value": "={{ $('Normalizar alerta').first().json.config.glpiAppToken }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=user_token {{ $('Normalizar alerta').first().json.config.glpiUserToken }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "258ac4c6-317e-4403-88e3-7671c50d0298",
+      "name": "GLPI crear ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Normalizar alerta').first().json.config.glpiUrl }}/Ticket",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "App-Token",
+              "value": "={{ $('Normalizar alerta').first().json.config.glpiAppToken }}"
+            },
+            {
+              "name": "Session-Token",
+              "value": "={{ $('GLPI iniciar sesión').first().json.session_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ input: { name: $('Decidir respuesta').first().json.titulo, content: $('Decidir respuesta').first().json.contenido, urgency: $('Decidir respuesta').first().json.urgencia, impact: $('Decidir respuesta').first().json.urgencia, type: 1, slas_id_tto: $('Normalizar alerta').first().json.config.glpiSlaTto, slas_id_ttr: $('Normalizar alerta').first().json.config.glpiSlaTtr, _users_id_assign: $('Normalizar alerta').first().json.config.glpiTecnicoSoar, date: new Date($('Normalizar alerta').first().json.t_alerta).toLocaleString('sv-SE', { timeZone: 'America/Bogota' }), itilcategories_id: ($('Normalizar alerta').first().json.config.glpiCategorias[$('Normalizar alerta').first().json.escenario] || 0) } }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "097a4b2a-5948-41c9-ae9b-94512783f072",
+      "name": "GLPI cerrar sesión",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5610,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Normalizar alerta').first().json.config.glpiUrl }}/killSession",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "App-Token",
+              "value": "={{ $('Normalizar alerta').first().json.config.glpiAppToken }}"
+            },
+            {
+              "name": "Session-Token",
+              "value": "={{ $('GLPI iniciar sesión').first().json.session_token }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a92f7cc0-df0c-4ed9-84dd-8461d2e82086",
+      "name": "Telegram aviso",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $('Normalizar alerta').first().json.config.telegramToken }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (() => { const cfg = $('Normalizar alerta').first().json.config; const n = $('Normalizar alerta').first().json; const id = $('GLPI crear ticket').first().json.id; const ticket = id ? '#' + id : 'pendiente (GLPI sin configurar)'; const urlTicket = id ? cfg.urlGlpi + '/front/ticket.form.php?id=' + id : cfg.urlGlpi + '/front/ticket.php'; const intel = []; if (n.ip) { intel.push({ text: '🦠 VirusTotal IP', url: 'https://www.virustotal.com/gui/ip-address/' + n.ip }); intel.push({ text: '🛡️ AbuseIPDB', url: 'https://www.abuseipdb.com/check/' + n.ip }); } const kb = []; if (intel.length) kb.push(intel); if (n.hash) kb.push([{ text: '🧬 VirusTotal archivo', url: 'https://www.virustotal.com/gui/file/' + n.hash }]); const enlaces = '\\n\\n<b>🔗 Accesos del SOC</b> (con VPN)\\n🔎 Wazuh: <code>' + cfg.urlWazuh + '</code>\\n🎫 GLPI: <code>' + urlTicket + '</code>\\n⚙️ n8n: <code>' + cfg.urlN8n + '</code>'; const body = { chat_id: cfg.telegramChatId, parse_mode: 'HTML', disable_web_page_preview: true, text: $('Decidir respuesta').first().json.telegram.replace('[[TICKET]]', ticket) + enlaces }; if (kb.length) body.reply_markup = { inline_keyboard: kb }; return JSON.stringify(body); })() }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "781becfe-42c1-4bde-a7dd-dfbd8827f763",
+      "name": "¿Contener?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "afdc563f-d20d-47fd-a5c7-f6f17cd4e793",
+              "leftValue": "={{ $('Decidir respuesta').first().json.contener }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b3b70e87-bbad-4bd3-aa30-d148cd74bcc3",
+      "name": "Wazuh autenticar",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3740,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Normalizar alerta').first().json.config.wazuhApi }}/security/user/authenticate",
+        "options": {
+          "allowUnauthorizedCerts": true
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $('Normalizar alerta').first().json.config.wazuhBasic }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "621292d7-4137-4ed2-8da8-47af9f00a879",
+      "name": "Wazuh active response",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3960,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Normalizar alerta').first().json.config.wazuhApi }}/active-response{{ $('Normalizar alerta').first().json.config.contencionGlobal ? '' : '?agents_list=' + $('Normalizar alerta').first().json.agente_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.data.token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ command: '!netsh.exe', arguments: [], alert: { data: { srcip: $('Normalizar alerta').first().json.ip } } }) }}",
+        "options": {
+          "allowUnauthorizedCerts": true
+        }
+      }
+    },
+    {
+      "id": "0d8e54d7-92d0-4c22-a3c6-7ef9088ba603",
+      "name": "Registro de tiempos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4290,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const n = $('Normalizar alerta').first().json;\nconst d = $('Decidir respuesta').first().json;\nlet ticket = null, tTicket = null;\ntry { ticket = $('GLPI crear ticket').first().json.id ?? null; } catch (e) {}\ntry { tTicket = $('Marca ticket').first().json.t_ticket; } catch (e) {}\nlet contenido = false, perimetro = false, remediado = false;\ntry { contenido = $('Wazuh active response').isExecuted; } catch (e) {}\ntry { remediado = $('Wazuh remediar archivo').isExecuted; } catch (e) {}\ntry { perimetro = $('OPNsense bloquear IP').first().json.status === 'done'; } catch (e) {}\n// Evidencia: la IP aparece en el alias del firewall y la lista de agentes donde se aplicó el bloqueo\nlet enAlias = false, totalAlias = null, agentesAR = [];\ntry { const rows = $('OPNsense evidencia').first().json.rows || []; totalAlias = rows.length; enAlias = rows.some(r => r.ip === n.ip); } catch (e) {}\ntry { agentesAR = $('Wazuh active response').first().json.data.affected_items || []; } catch (e) {}\nconst cfg = n.config;\nconst enlaces = [\n  `🔎 Alerta en Wazuh: <a href=\"${cfg.urlWazuh}\">${cfg.urlWazuh}</a>`,\n  perimetro ? `🧱 IPs bloqueadas en OPNsense (Cortafuegos → Diagnósticos → Alias → ${cfg.fwAlias}): <a href=\"${cfg.urlFw}/ui/firewall/alias_util/\">${cfg.urlFw}/ui/firewall/alias_util/</a>` : null,\n  perimetro ? `📜 Tráfico bloqueado en vivo (OPNsense): <a href=\"${cfg.urlFw}/ui/diagnostics/firewall/log\">${cfg.urlFw}/ui/diagnostics/firewall/log</a>` : null,\n  n.ip ? `🛡️ Reputación de la IP: <a href=\"https://www.abuseipdb.com/check/${n.ip}\">AbuseIPDB</a> · <a href=\"https://www.virustotal.com/gui/ip-address/${n.ip}\">VirusTotal</a>` : null,\n  n.hash ? `🧬 Archivo en VirusTotal: <a href=\"https://www.virustotal.com/gui/file/${n.hash}\">${n.hash}</a>` : null\n].filter(Boolean);\n\nconst tEv = new Date(n.t_evento), tAl = new Date(n.t_alerta), tRe = new Date(n.t_recibida);\nconst tTk = tTicket ? new Date(tTicket) : null, tFin = new Date();\nconst seg = (a, b) => (a && b) ? Math.max(0, Math.round((b - a) / 1000)) : null;\nconst hora = t => t ? t.toLocaleString('es-CO', { timeZone: 'America/Bogota', hour12: false }) : 'N/A';\n\nconst resuelto = contenido || remediado || (d.escenario === 'Malware' && n.origenMalware === 'defender');\nconst fila = {\n  escenario: d.escenario, rule_id: d.rule_id, severidad: d.severidad, ticket_glpi: ticket,\n  contencion_ejecutada: contenido, contencion_global: !!n.config.contencionGlobal, bloqueo_perimetral: perimetro,\n  remediacion_archivo: remediado, resuelto_por_soar: resuelto,\n  t_evento: n.t_evento, t_alerta: n.t_alerta, t_recibida: n.t_recibida, t_ticket: tTicket, t_fin: tFin.toISOString(),\n  mttd_seg: seg(tEv, tAl),               // detección: ataque -> alerta Wazuh\n  seg_alerta_a_n8n: seg(tAl, tRe),       // entrega al SOAR\n  seg_a_ticket: seg(tAl, tTk),           // documentación\n  mtta_seg: seg(tAl, tTk),               // MTTA: alerta -> caso abierto y asignado\n  mttc_seg: (contenido || remediado || perimetro) ? seg(tAl, tFin) : null, // MTTC: alerta -> contención terminada\n  mttr_seg: seg(tAl, tFin),              // (se recalcula al registrar la solución)\n  seg_total: seg(tEv, tFin)\n};\n\nconst capas = [\n  contenido ? `IP ${n.ip} bloqueada en el firewall de Windows vía Wazuh (regla \"WAZUH ACTIVE RESPONSE BLOCKED IP\") en ${agentesAR.length ? 'agentes ' + agentesAR.join(', ') : (n.config.contencionGlobal ? 'todos los agentes' : 'el equipo ' + n.agente)}` : null,\n  perimetro ? `IP ${n.ip} bloqueada en el perímetro (OPNsense, alias ${n.config.fwAlias})${enAlias ? ` — verificado: la IP está en el alias (${totalAlias} IPs bloqueadas en total)` : ' — sin verificación'}` : null,\n  remediado ? `Archivo ${n.archivo} movido a cuarentena SOAR` : null,\n  (d.escenario === 'Malware' && n.origenMalware === 'defender') ? 'Archivo puesto en cuarentena automáticamente por Microsoft Defender' : null\n].filter(Boolean);\n\nconst pasos = capas.length ? capas.map((x, k) => `<li>Paso ${k + 1}: ${x}.</li>`).join('') : '<li>No se ejecutó contención automática (IP sin mala reputación o evento sin IP). Se escala al analista.</li>';\nconst espaciar = s => s.replace(/<\\/p>/g, '</p><br>').replace(/<\\/ul>/g, '</ul><br>').replace(/(<br>)+$/, '');\nconst tarea = [\n  `<p><b>Nota de seguimiento 2 · Contención y evidencia</b></p>`,\n  `<p>${capas.length ? 'Se procede con la contención del incidente. A continuación se relacionan las acciones ejecutadas por el agente SOAR:' : 'Resultado de la evaluación de contención:'}</p><ul>${pasos}</ul>`,\n  `<p><b>Evidencia y enlaces de verificación:</b><br>${enlaces.join('<br>')}</p>`,\n  `<p><b>Nota de seguimiento 3 · Línea de tiempo y métricas</b></p><ul>`,\n  `<li>Evento en el equipo: ${hora(tEv)}</li>`,\n  `<li>Detección (alerta Wazuh): ${hora(tAl)} — <b>MTTD ${fila.mttd_seg ?? 'N/A'} s</b></li>`,\n  `<li>Recepción en el SOAR (n8n): ${hora(tRe)} — ${fila.seg_alerta_a_n8n ?? 'N/A'} s</li>`,\n  `<li>Enriquecimiento y apertura del caso: ${hora(tTk)} — <b>MTTA ${fila.mtta_seg ?? 'N/A'} s</b></li>`,\n  `<li>Contención terminada: ${hora(tFin)} — <b>MTTC ${fila.mttc_seg ?? 'N/A'} s</b></li><li>Resolución (solución registrada por el SOAR): <b>MTTR [[MTTR]] s</b></li></ul>`\n].join('');\n\nconst solucion = [\n  `<p>Cordial saludo.</p>`,\n  `<p>Se informa que el incidente fue <b>contenido automáticamente</b> por el agente SOAR del SOC Lab Iberoamericana. Acciones realizadas:</p><ul>${pasos}</ul>`,\n  `<p><b>Métricas:</b> MTTD ${fila.mttd_seg ?? 'N/A'} s · MTTA ${fila.mtta_seg ?? 'N/A'} s · MTTC ${fila.mttc_seg ?? 'N/A'} s · MTTR [[MTTR]] s · tiempo total ${fila.seg_total ?? 'N/A'} s. (También quedan en el bloque <b>Metricas SOC</b> del ticket.)</p>`,\n  `<p><b>Evidencia:</b><br>${enlaces.join('<br>')}</p>`,\n  `<p><b>Pendiente del analista:</b> validar la evidencia y cerrar el caso. ${d.recomendacion}</p>`,\n  `<p>Quedamos atentos a cualquier inquietud.<br>Atentamente,<br>Agente SOAR · SOC Lab Iberoamericana</p>`\n].join('');\n\nconst telegramCierre = resuelto\n  ? `✅ <b>Incidente contenido</b> · Ticket #${ticket} pasó a <b>Resuelto</b>\\n` + capas.map(x => '• ' + x).join('\\n') + `\\n⏱️ MTTD ${fila.mttd_seg ?? 'N/A'} s · MTTA ${fila.mtta_seg ?? 'N/A'} s · MTTC ${fila.mttc_seg ?? 'N/A'} s · MTTR [[MTTR]] s\\n🧱 Evidencia firewall: ${cfg.urlFw}/ui/firewall/alias_util/`\n  : `🟡 <b>Requiere analista</b> · Ticket #${ticket} queda <b>En curso</b>: no hubo contención automática (IP limpia o sin IP).\\n👉 ${d.recomendacion}`;\nreturn [{ json: { ...fila, verificado_en_firewall: enAlias, agentes_bloqueo: agentesAR.join(', '), telegram_cierre: telegramCierre, glpi_tarea: espaciar(tarea), glpi_solucion: espaciar(solucion), actiontime: Math.max(60, fila.mttr_seg || 0) } }];"
+      }
+    },
+    {
+      "id": "b62033e3-5111-4a6f-9ab2-cb88f9d01511",
+      "name": "VirusTotal IP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        770,
+        420
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "GET",
+        "url": "=https://www.virustotal.com/api/v3/ip_addresses/{{ $('Normalizar alerta').first().json.ip || '0.0.0.0' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-apikey",
+              "value": "={{ $('Normalizar alerta').first().json.config.vtKey }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "bbbca922-9768-455a-af91-5747f6de9f36",
+      "name": "OPNsense bloquear IP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4070,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Normalizar alerta').first().json.config.fwApi }}/firewall/alias_util/add/{{ $('Normalizar alerta').first().json.config.fwAlias }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $('Normalizar alerta').first().json.config.fwBasic }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ address: $('Normalizar alerta').first().json.ip }) }}",
+        "options": {
+          "allowUnauthorizedCerts": true
+        }
+      }
+    },
+    {
+      "id": "3ec2dc05-b80b-4183-b8b4-60250d8996b2",
+      "name": "¿Remediar archivo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "04bcc33c-0bb6-44f5-8a65-258bd6f27c02",
+              "leftValue": "={{ $('Decidir respuesta').first().json.remediar }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ed076bc4-8357-47fe-b441-0be460e3c3a5",
+      "name": "Wazuh autenticar (remediar)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Normalizar alerta').first().json.config.wazuhApi }}/security/user/authenticate",
+        "options": {
+          "allowUnauthorizedCerts": true
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $('Normalizar alerta').first().json.config.wazuhBasic }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a694171b-9ded-47de-889c-6e6f38ab85ec",
+      "name": "Wazuh remediar archivo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3300,
+        140
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Normalizar alerta').first().json.config.wazuhApi }}/active-response?agents_list={{ $('Normalizar alerta').first().json.agente_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.data.token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ command: '!soar-remediar.cmd', arguments: [], alert: { data: { archivo: $('Normalizar alerta').first().json.archivo, hash: $('Normalizar alerta').first().json.hash, amenaza: $('Normalizar alerta').first().json.amenaza } } }) }}",
+        "options": {
+          "allowUnauthorizedCerts": true
+        }
+      }
+    },
+    {
+      "id": "269e46e4-6ec5-4783-a98b-a6ddb56113fc",
+      "name": "¿Es nueva?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c4220798-8d9b-41b0-b872-4864518079f4",
+              "leftValue": "={{ !$('Decidir respuesta').first().json.repetida }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "61f6b25f-90a3-40b0-a5fa-90b807f376a1",
+      "name": "Marca ticket",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Momento en que quedó creado el ticket (para medir la gestión)\nreturn [{ json: { ...$json, t_ticket: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "45058eba-9f7a-49a3-bfd0-8c9bf847a89b",
+      "name": "GLPI tarea (línea de tiempo)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4510,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Normalizar alerta').first().json.config.glpiUrl }}/TicketTask",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "App-Token",
+              "value": "={{ $('Normalizar alerta').first().json.config.glpiAppToken }}"
+            },
+            {
+              "name": "Session-Token",
+              "value": "={{ $('GLPI iniciar sesión').first().json.session_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ input: { tickets_id: $('Registro de tiempos').first().json.ticket_glpi, content: $('Registro de tiempos').first().json.glpi_tarea.replace('[[MTTR]]', $('Registro de tiempos').first().json.resuelto_por_soar ? String(Math.max(0, Math.round((Date.now() - new Date($('Normalizar alerta').first().json.t_alerta)) / 1000))) : 'pendiente (analista)'), actiontime: $('Registro de tiempos').first().json.actiontime, state: 2, is_private: 0 } }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "6b358d43-d414-412e-a4c8-3211215d6eaf",
+      "name": "¿Resuelto por el SOAR?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4730,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cb73dbdf-ef68-44ef-959f-b55bc4168441",
+              "leftValue": "={{ $('Registro de tiempos').first().json.resuelto_por_soar }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "47db9402-e159-4af6-be3a-468b821f71e1",
+      "name": "GLPI solución",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4950,
+        180
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Normalizar alerta').first().json.config.glpiUrl }}/ITILSolution",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "App-Token",
+              "value": "={{ $('Normalizar alerta').first().json.config.glpiAppToken }}"
+            },
+            {
+              "name": "Session-Token",
+              "value": "={{ $('GLPI iniciar sesión').first().json.session_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ input: { itemtype: 'Ticket', items_id: $('Registro de tiempos').first().json.ticket_glpi, content: $('Registro de tiempos').first().json.glpi_solucion.replace('[[MTTR]]', String(Math.max(0, Math.round((Date.now() - new Date($('Normalizar alerta').first().json.t_alerta)) / 1000)))) } }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "bc81477f-0dc9-4531-b682-273e4d4877f4",
+      "name": "OPNsense evidencia",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4180,
+        320
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Normalizar alerta').first().json.config.fwApi }}/firewall/alias_util/list/{{ $('Normalizar alerta').first().json.config.fwAlias }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $('Normalizar alerta').first().json.config.fwBasic }}"
+            }
+          ]
+        },
+        "options": {
+          "allowUnauthorizedCerts": true
+        }
+      }
+    },
+    {
+      "id": "d121d382-734b-4483-ac5b-f1b21e991fc9",
+      "name": "Telegram cierre",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5830,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $('Normalizar alerta').first().json.config.telegramToken }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $('Normalizar alerta').first().json.config.telegramChatId, parse_mode: 'HTML', disable_web_page_preview: true, text: $('Métricas SOC').first().json.telegram_cierre, reply_to_message_id: ($('Telegram aviso').first().json.result || {}).message_id }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "cdd358ad-518a-4c16-be96-13acf4b7039a",
+      "name": "GLPI buscar incidente",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Normalizar alerta').first().json.config.glpiUrl }}/search/Ticket?criteria[0][field]=21&criteria[0][searchtype]=contains&criteria[0][value]={{ encodeURIComponent($('Decidir respuesta').first().json.clave_busqueda || '__sin_clave__') }}&criteria[1][link]=AND&criteria[1][field]=15&criteria[1][searchtype]=morethan&criteria[1][value]={{ encodeURIComponent($('Decidir respuesta').first().json.busqueda_desde) }}&forcedisplay[0]=2&sort=2&order=ASC&range=0-4",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "App-Token",
+              "value": "={{ $('Normalizar alerta').first().json.config.glpiAppToken }}"
+            },
+            {
+              "name": "Session-Token",
+              "value": "={{ $('GLPI iniciar sesión').first().json.session_token }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "41476780-4730-436b-be23-949487ba83dc",
+      "name": "¿Ya existe el incidente?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Correlación: ¿ya hay un ticket del mismo incidente (misma IP o mismo archivo) en los últimos 15 minutos?\nconst r = $json || {};\nconst id = (r.totalcount > 0 && Array.isArray(r.data) && r.data[0]) ? (r.data[0]['2'] ?? null) : null;\nreturn [{ json: { existente: id, coincidencias: r.totalcount || 0 } }];"
+      }
+    },
+    {
+      "id": "17c7868b-71df-40b7-a2f7-a9eb0ab876cc",
+      "name": "¿Incidente ya abierto?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "dbc09ba5-7ac0-4d0e-89a6-6d21be026d77",
+              "leftValue": "={{ !!$('¿Ya existe el incidente?').first().json.existente }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "58ebb9f5-f1cc-4c0f-b5ae-756d6eddc5c8",
+      "name": "GLPI registrar evento correlacionado",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        120
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Normalizar alerta').first().json.config.glpiUrl }}/TicketTask",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "App-Token",
+              "value": "={{ $('Normalizar alerta').first().json.config.glpiAppToken }}"
+            },
+            {
+              "name": "Session-Token",
+              "value": "={{ $('GLPI iniciar sesión').first().json.session_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ input: { tickets_id: $('¿Ya existe el incidente?').first().json.existente, content: 'Evento correlacionado: ' + $('Normalizar alerta').first().json.descripcion + ' — alerta Wazuh ' + new Date($('Normalizar alerta').first().json.t_alerta).toLocaleString('es-CO', { timeZone: 'America/Bogota', hour12: false }) + '. El agente SOAR ya gestionó este incidente; no se abre un ticket nuevo.', actiontime: 0, state: 2, is_private: 0 } }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "0d1f0fc1-b9e7-4d89-93b7-91eeb5be1511",
+      "name": "GLPI cerrar sesión (correlacionado)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        120
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Normalizar alerta').first().json.config.glpiUrl }}/killSession",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "App-Token",
+              "value": "={{ $('Normalizar alerta').first().json.config.glpiAppToken }}"
+            },
+            {
+              "name": "Session-Token",
+              "value": "={{ $('GLPI iniciar sesión').first().json.session_token }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3e9059e5-307d-427e-9388-8cbe78ff67bb",
+      "name": "GLPI nota 1 (análisis)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2530,
+        440
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Normalizar alerta').first().json.config.glpiUrl }}/TicketTask",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "App-Token",
+              "value": "={{ $('Normalizar alerta').first().json.config.glpiAppToken }}"
+            },
+            {
+              "name": "Session-Token",
+              "value": "={{ $('GLPI iniciar sesión').first().json.session_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ input: { tickets_id: $('GLPI crear ticket').first().json.id, content: $('Decidir respuesta').first().json.notaAnalisis, actiontime: 60, state: 2, is_private: 0 } }) }}",
+        "options": {}
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Métricas SOC del caso -> bloque \"Metricas SOC\" del ticket en GLPI (plugin Fields)\nconst n = $('Normalizar alerta').first().json;\nconst r = $('Registro de tiempos').first().json;\nconst ahora = Date.now();\nconst mttr = r.resuelto_por_soar ? Math.max(0, Math.round((ahora - new Date(n.t_alerta)) / 1000)) : null;\nconst input = { id: r.ticket_glpi, c_id: n.config.glpiMetricas };\nif (r.mttd_seg != null) input.mttdsegfield = r.mttd_seg;\nif (r.mtta_seg != null) input.mttasegfield = r.mtta_seg;\nif (r.mttc_seg != null) input.mttcsegfield = r.mttc_seg;\nif (mttr != null) input.mttrsegfield = mttr;\nconst tg = r.telegram_cierre.replace('[[MTTR]]', mttr != null ? String(mttr) : 'pendiente');\nreturn [{ json: { ticket: r.ticket_glpi, mttd: r.mttd_seg, mtta: r.mtta_seg, mttc: r.mttc_seg, mttr, body: { input }, telegram_cierre: tg } }];"
+      },
+      "name": "Métricas SOC",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5170,
+        460
+      ],
+      "id": "metricas-soc-v22"
+    },
+    {
+      "id": "glpi-metricas-v22",
+      "name": "GLPI métricas SOC",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5390,
+        460
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Normalizar alerta').first().json.config.glpiUrl }}/Ticket/{{ $json.ticket }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "App-Token",
+              "value": "={{ $('Normalizar alerta').first().json.config.glpiAppToken }}"
+            },
+            {
+              "name": "Session-Token",
+              "value": "={{ $('GLPI iniciar sesión').first().json.session_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "continueOnFail": true
+    }
+  ],
+  "connections": {
+    "Webhook alertas Wazuh": {
+      "main": [
+        [
+          {
+            "node": "Normalizar alerta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar alerta": {
+      "main": [
+        [
+          {
+            "node": "AbuseIPDB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AbuseIPDB": {
+      "main": [
+        [
+          {
+            "node": "VirusTotal archivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decidir respuesta": {
+      "main": [
+        [
+          {
+            "node": "¿Es nueva?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GLPI iniciar sesión": {
+      "main": [
+        [
+          {
+            "node": "GLPI buscar incidente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GLPI crear ticket": {
+      "main": [
+        [
+          {
+            "node": "Marca ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram aviso": {
+      "main": [
+        [
+          {
+            "node": "¿Remediar archivo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Contener?": {
+      "main": [
+        [
+          {
+            "node": "Wazuh autenticar",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Registro de tiempos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh autenticar": {
+      "main": [
+        [
+          {
+            "node": "Wazuh active response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh active response": {
+      "main": [
+        [
+          {
+            "node": "OPNsense bloquear IP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VirusTotal archivo": {
+      "main": [
+        [
+          {
+            "node": "VirusTotal IP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VirusTotal IP": {
+      "main": [
+        [
+          {
+            "node": "Decidir respuesta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OPNsense bloquear IP": {
+      "main": [
+        [
+          {
+            "node": "OPNsense evidencia",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Remediar archivo?": {
+      "main": [
+        [
+          {
+            "node": "Wazuh autenticar (remediar)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "¿Contener?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh autenticar (remediar)": {
+      "main": [
+        [
+          {
+            "node": "Wazuh remediar archivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh remediar archivo": {
+      "main": [
+        [
+          {
+            "node": "¿Contener?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Es nueva?": {
+      "main": [
+        [
+          {
+            "node": "GLPI iniciar sesión",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Marca ticket": {
+      "main": [
+        [
+          {
+            "node": "GLPI nota 1 (análisis)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registro de tiempos": {
+      "main": [
+        [
+          {
+            "node": "GLPI tarea (línea de tiempo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GLPI tarea (línea de tiempo)": {
+      "main": [
+        [
+          {
+            "node": "¿Resuelto por el SOAR?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Resuelto por el SOAR?": {
+      "main": [
+        [
+          {
+            "node": "GLPI solución",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Métricas SOC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GLPI solución": {
+      "main": [
+        [
+          {
+            "node": "Métricas SOC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OPNsense evidencia": {
+      "main": [
+        [
+          {
+            "node": "Registro de tiempos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GLPI cerrar sesión": {
+      "main": [
+        [
+          {
+            "node": "Telegram cierre",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GLPI buscar incidente": {
+      "main": [
+        [
+          {
+            "node": "¿Ya existe el incidente?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Ya existe el incidente?": {
+      "main": [
+        [
+          {
+            "node": "¿Incidente ya abierto?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Incidente ya abierto?": {
+      "main": [
+        [
+          {
+            "node": "GLPI registrar evento correlacionado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "GLPI crear ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GLPI registrar evento correlacionado": {
+      "main": [
+        [
+          {
+            "node": "GLPI cerrar sesión (correlacionado)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GLPI nota 1 (análisis)": {
+      "main": [
+        [
+          {
+            "node": "Telegram aviso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Métricas SOC": {
+      "main": [
+        [
+          {
+            "node": "GLPI métricas SOC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GLPI métricas SOC": {
+      "main": [
+        [
+          {
+            "node": "GLPI cerrar sesión",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

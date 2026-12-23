@@ -1,0 +1,9 @@
+# Se coloca junto al docker-compose.yml de GLPI.
+# Mantiene el plugin Fields (campos MTTD/MTTA/MTTC/MTTR) y la marca del laboratorio
+# aunque se recree el contenedor.
+services:
+  glpi:
+    volumes:
+      - ./plugins/fields:/var/www/glpi/plugins/fields
+      - ./branding/logos:/var/www/glpi/public/pics/logos
+      - ./branding/ibero-logo.webp:/var/www/glpi/public/pics/ibero-logo.webp

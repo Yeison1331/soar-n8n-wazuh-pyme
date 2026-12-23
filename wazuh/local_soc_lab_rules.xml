@@ -1,0 +1,35 @@
+<group name="soar_lab,">
+  <!-- Regla base: intentos MFA denegados -->
+  <rule id="100100" level="3">
+    <if_sid>86600</if_sid>
+    <field name="source">^SOC-LAB-SYNTHETIC$</field>
+    <field name="event_type">^mfa$</field>
+    <field name="mfa_status">^denied$</field>
+    <description>SOC LAB: evento de autenticacion MFA denegada.</description>
+    <group>soc_lab,mfa,authentication_failed,</group>
+  </rule>
+  <!-- Correlacion: 8 eventos MFA en 120 segundos -->
+  <rule id="100101" level="10" frequency="8" timeframe="120">
+    <if_matched_sid>100100</if_matched_sid>
+    <same_field>username</same_field>
+    <description>SOC LAB: posible MFA Fatigue - 8 solicitudes MFA denegadas en 120 segundos para el mismo usuario.</description>
+    <group>soc_lab,mfa,mfa_fatigue,</group>
+  </rule>
+  <!-- Impossible Travel -->
+  <rule id="100102" level="10">
+    <if_sid>86600</if_sid>
+    <field name="source">^SOC-LAB-SYNTHETIC$</field>
+    <field name="scenario">^impossible_travel$</field>
+    <description>SOC LAB: inicio de sesion con desplazamiento geografico imposible - Colombia a Alemania en 15 minutos.</description>
+    <group>soc_lab,impossible_travel,authentication,</group>
+  </rule>
+  <!-- Phishing -->
+  <rule id="100103" level="10">
+    <if_sid>86600</if_sid>
+    <field name="source">^SOC-LAB-SYNTHETIC$</field>
+    <field name="scenario">^phishing$</field>
+    <field name="phishing_detected">^true$</field>
+    <description>SOC LAB: evento de phishing detectado mediante indicador sintetico.</description>
+    <group>soc_lab,phishing,</group>
+  </rule>
+</group>
