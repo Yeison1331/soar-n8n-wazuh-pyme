@@ -23,12 +23,21 @@ Si llegan más alertas del mismo incidente, el agente las agrega como seguimient
 
 ## Resultados
 
+Se compararon dos mediciones en el mismo laboratorio y con las mismas reglas de detección:
+
+- **O2, con el agente:** 30 incidentes generados el 20 de diciembre de 2026; Wazuh detectó 29.
+- **O1, atención manual con el agente desactivado:** 29 incidentes generados esa misma noche y atendidos del 21 al 24 de diciembre; Wazuh detectó 27 y se analizaron 26.
+
 | Métrica | Atención manual (O1) | Con el agente (O2) | Reducción |
 |---|---|---|---|
-| MTTC (contención) | 6,0 min | 8,1 s | 97,8 % |
-| MTTR (resolución) | 10,4 min | 8,8 s | 98,6 % |
+| MTTD (evento → alerta) | 1,2 s | 1,2 s | Sin cambio: lo determina Wazuh |
+| Espera hasta iniciar la atención | 44,2 h en promedio (20,6 a 89,1 h) | 4,3 s (MTTA) | No aplica |
+| MTTC, todos los casos | 6,3 min | 8,1 s | 97,9 % |
+| MTTR, todos los casos | 9,6 min | 8,8 s | 98,5 % |
+| MTTC, casos equivalentes | 7,5 min | 8,1 s | 98,2 % |
+| MTTR, casos equivalentes | 8,8 min | 8,8 s | 98,3 % |
 
-El detalle está en el informe final y en la carpeta `datos/`.
+En O1, el MTTC y el MTTR se cuentan desde que el analista inicia la atención; en O2, desde la alerta. Los casos equivalentes son incidentes con IP de reputación maliciosa que terminaron contenidos en las dos mediciones (14 en O1 y 28 en O2). El detalle está en el informe final y en la carpeta `datos/`.
 
 ## Contenido del repositorio
 
@@ -39,7 +48,7 @@ El detalle está en el informe final y en la carpeta `datos/`.
 | `opnsense/` | Alias y reglas del firewall que usa el agente, con los comandos de API para crearlos |
 | `glpi/` | Configuración de GLPI (API, categorías, SLA, plugin Fields) y `docker-compose.override.yml` |
 | `scripts/` | Generadores de incidentes de las mediciones y comando de bloqueo manual |
-| `datos/` | Dataset de las mediciones en Excel y CSV, con diccionario de columnas |
+| `datos/` | Dataset de las dos mediciones en Excel y CSV: marcas de tiempo de origen, verificación de la reputación de las IP, registro de bloqueos manuales y diccionario de columnas |
 
 ## Arquitectura del laboratorio
 
@@ -116,4 +125,5 @@ Los eventos son sintéticos y se escriben en `/var/ossec/logs/soar-sim.json` del
 
 - Ningún archivo de este repositorio contiene claves, *tokens* ni contraseñas reales.
 - Las claves usadas durante el proyecto se regeneran al finalizar.
+- Recomendación: en una instalación real, guarde las claves en las credenciales de N8N o en variables de entorno, no dentro del nodo **Normalizar alerta**.
 - El laboratorio es aislado y no debe conectarse a redes de producción.
