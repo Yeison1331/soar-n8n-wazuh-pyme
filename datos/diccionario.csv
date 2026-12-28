@@ -1,32 +1,49 @@
 hoja,columna,descripción
 O1_manual,caso,Identificador del incidente de la medición manual (O1-M#).
 O1_manual,escenario,"Tipo de ataque simulado: Fatiga de MFA, Impossible travel o Phishing con malware."
-O1_manual,usuario,Cuenta ficticia afectada en el evento sintético (campo data.username en Wazuh).
-O1_manual,ip_origen,"Dirección IP atacante del evento, tomada de rangos con reputación pública."
-O1_manual,abuseipdb_pct,Puntaje de confianza de abuso en AbuseIPDB (0 a 100) registrado por el analista.
-O1_manual,virustotal_motores,"Número de motores de VirusTotal que marcan la IP como maliciosa, registrado por el analista."
+O1_manual,usuario,Cuenta ficticia del evento sintético (campo data.username en Wazuh).
+O1_manual,ip_origen,"Dirección IP atacante del evento (rango 185.220.100.224–255, nodos de salida de Tor)."
+O1_manual,reputacion_al_generar,Resultado de la verificación en AbuseIPDB que hacía el script al generar el evento. Desde M13 no se verificó porque se agotó el límite diario de la cuenta gratuita.
+O1_manual,evento_lanzado,Hora en que el script envió el evento sintético (registro o1-registro.csv).
+O1_manual,evento_wazuh,"Hora del evento que disparó la alerta (data.timestamp en Wazuh). En fatiga de MFA es el octavo rechazo, que completa la regla 100101."
+O1_manual,alerta_wazuh,Hora de la alerta de nivel 10 en Wazuh.
+O1_manual,regla_wazuh,"Regla que generó la alerta: 100101 (fatiga de MFA), 100102 (impossible travel) o 100103 (phishing)."
+O1_manual,mttd_seg,"Tiempo de detección en segundos: alerta_wazuh menos evento_wazuh, redondeado y nunca negativo (mismo cálculo del agente). Fórmula."
+O1_manual,abuseipdb_pct,"Puntaje de AbuseIPDB (0 a 100) que registró el analista en el ticket. Valor original, sin cambios."
+O1_manual,virustotal_motores,"Motores de VirusTotal que marcaban la IP como maliciosa, según el analista. Valor original, sin cambios."
 O1_manual,analista,Usuario del laboratorio que atendió el caso.
-O1_manual,inicio_atencion,"Hora en que el analista empezó a atender la alerta, anotada en la descripción del ticket de GLPI (hora de Colombia, UTC-5)."
-O1_manual,bloqueo_firewall,"Hora en que la IP quedó agregada al alias soar_bloqueadas de OPNsense, según el registro del comando bloquear-ip. Vacío si no hubo bloqueo."
+O1_manual,inicio_atencion,"Hora en que el analista empezó a atender la alerta, anotada en el ticket de GLPI (hora de Colombia, UTC−5)."
+O1_manual,bloqueo_firewall,"Hora del primer bloqueo aceptado por OPNsense para la IP del caso, según el registro del comando bloquear-ip (hoja Bloqueos_O1). Vacío si no hubo bloqueo."
 O1_manual,solucion_ticket,Fecha de solución del ticket en GLPI.
-O1_manual,mttc_seg,Tiempo de contención en segundos: bloqueo_firewall menos inicio_atencion (fórmula).
-O1_manual,mttr_seg,Tiempo de resolución en segundos: solucion_ticket menos inicio_atencion (fórmula).
-O1_manual,resultado,Contenido (IP bloqueada) o Escalado sin bloqueo (IP sin reputación maliciosa registrada).
-O1_manual,estado_analisis,"Analizado, Excluido, No detectado o Pendiente. Solo los casos Analizado entran en el Resumen."
-O1_manual,observaciones,Motivo de exclusión u otras notas.
-O2_agente,ticket_glpi,Número del ticket creado por el agente en GLPI.
-O2_agente,escenario,Tipo de ataque simulado.
-O2_agente,ip_origen,Dirección IP atacante del evento.
-O2_agente,mttd_seg,"Segundos desde el evento hasta la alerta de Wazuh, calculados y guardados por el agente en el ticket (plugin Fields)."
-O2_agente,mtta_seg,Segundos desde la alerta hasta la creación y asignación del ticket.
-O2_agente,mttc_seg,Segundos desde la alerta hasta el bloqueo de la IP. Vacío si no hubo bloqueo.
-O2_agente,mttr_seg,Segundos desde la alerta hasta la solución del ticket. Vacío si el caso se escaló.
-O2_agente,resultado,Contenido (bloqueo automático) o Escalado sin bloqueo.
+O1_manual,cola_h,Tiempo en cola en horas: inicio_atencion menos alerta_wazuh. Fórmula.
+O1_manual,mttc_seg,Tiempo de contención en segundos: bloqueo_firewall menos inicio_atencion. Fórmula.
+O1_manual,mttr_seg,Tiempo de resolución en segundos: solucion_ticket menos inicio_atencion. Fórmula.
+O1_manual,resultado,"Contenido (IP maliciosa bloqueada), Bloqueado con reputación baja (IP bloqueada con reputación registrada por debajo de los umbrales) o Escalado sin bloqueo."
+O1_manual,estado_analisis,"Analizado, Excluido o No detectado. Solo los casos Analizado entran en el Resumen."
+O1_manual,caso_equivalente,Sí si la IP tenía reputación maliciosa (AbuseIPDB ≥ 50 o VirusTotal ≥ 3) y el caso terminó contenido.
+O1_manual,verif_abuseipdb,Consulta de verificación en AbuseIPDB: puntaje y número de reportes.
+O1_manual,verif_virustotal,Consulta de verificación en VirusTotal: motores que marcan la IP sobre 92.
+O1_manual,verif_fecha,Fecha de la consulta de verificación (la más reciente de las dos fuentes).
+O1_manual,verif_resultado,Comparación de la consulta de verificación con el valor registrado.
+O1_manual,observaciones,Notas del caso.
+O2_agente,ticket_glpi,Número del ticket creado por el agente en GLPI. Vacío si Wazuh no generó la alerta.
+O2_agente,escenario / usuario / ip_origen,"Igual que en O1_manual (rango 185.220.101.0/24, lista negra de AbuseIPDB)."
+O2_agente,evento_lanzado,Hora en que el script envió el evento sintético (registro o2-registro.csv).
+O2_agente,evento_wazuh / alerta_wazuh / regla_wazuh,"Igual que en O1_manual, tomados de los registros de alertas de Wazuh."
+O2_agente,mttd_wazuh_seg,"MTTD calculado con las marcas de Wazuh (fórmula), para contrastarlo con el que guardó el agente."
+O2_agente,mttd_seg,MTTD que calculó el agente y guardó en el ticket (plugin Fields).
+O2_agente,mtta_seg,"Segundos desde la alerta hasta la creación y asignación del ticket, según el agente."
+O2_agente,mttc_seg,"Segundos desde la alerta hasta el bloqueo de la IP, según el agente. Vacío si no hubo bloqueo."
+O2_agente,mttr_seg,"Segundos desde la alerta hasta la solución del ticket, según el agente. Vacío si el caso se escaló."
+O2_agente,ticket_creado / bloqueo_firewall / solucion_ticket,"Marcas de tiempo calculadas como alerta_wazuh más mtta_seg, mttc_seg o mttr_seg. Fórmula."
+O2_agente,resultado / estado_analisis,Contenido o Escalado sin bloqueo; Analizado o No detectado.
+O2_agente,verif_*,"Consulta de verificación de la IP del caso escalado, igual que en O1_manual."
 O2_agente,observaciones,Notas del caso.
 Bloqueos_O1,caso_registrado,Caso que el analista escribió al ejecutar el comando bloquear-ip.
-Bloqueos_O1,ip,"Dirección enviada al firewall, tal como se digitó."
-Bloqueos_O1,fecha_hora,Fecha y hora del intento de bloqueo.
+Bloqueos_O1,ip,"Dirección enviada al firewall, tal como se escribió."
+Bloqueos_O1,fecha_hora,Fecha y hora del intento de bloqueo (UTC−5).
 Bloqueos_O1,usuario,Usuario del sistema que ejecutó el comando.
 Bloqueos_O1,respuesta_opnsense,Respuesta de la API de OPNsense: done (agregada) o not_an_address (dirección no válida).
+Bloqueos_O1,marca_usada_mttc,Sí si esta es la marca que se usó como bloqueo_firewall del caso en O1_manual (primer bloqueo aceptado de la IP).
 Bloqueos_O1,observaciones,Notas de interpretación del registro.
-Resumen,(todas),"Promedios por medición y escenario calculados con fórmulas sobre las hojas de datos, y reducción porcentual total."
+Resumen,(todas),"Promedios por medición y escenario con fórmulas sobre las hojas de datos, para todos los casos y para los casos equivalentes, y reducción porcentual."
